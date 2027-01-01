@@ -1,0 +1,112 @@
+name: Build Bravo APK
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Find and extract ZIP
+        run: |
+          echo "===== Files in repo ====="
+          ls -la
+          find . -name "*.zip" -type f
+
+          ZIP_FILE=$(find . -maxdepth 3 -name "*.zip" -type f | head -n 1)
+
+          if [ -z "$ZIP_FILE" ]; then
+            echo "No ZIP found. Checking existing project files..."
+            if [ -f "settings.gradle.kts" ] || [ -f "settings.gradle" ] || [ -d "app" ]; then
+              echo "Project files already present."
+            else
+              echo "ERROR: No ZIP and no project files found!"
+              exit 1
+            fi
+          else
+            echo "Found ZIP: $ZIP_FILE"
+            unzip -o "$ZIP_FILE" -d extracted
+            echo "===== Extracted ====="
+            ls -la extracted/
+
+            if [ -d "extracted/bravo-android" ]; then
+              cp -r extracted/bravo-android/* .
+              cp -r extracted/bravo-android/.* . 2>/dev/null || true
+            elif [ -d "extracted/app" ]; then
+              cp -r extracted/* .
+              cp -r extracted/.* . 2>/dev/null || true
+            else
+              SUBDIR=$(find extracted -mindepth 1 -maxdepth 1 -type d | head -n 1)
+              if [ -n "$SUBDIR" ]; then
+                cp -r "$SUBDIR"/* .
+                cp -r "$SUBDIR"/.* . 2>/dev/null || true
+              else
+                cp -r extracted/* .
+              fi
+            fi
+
+            echo "===== After extract ====="
+            ls -la
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v5
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK (fixed method)
+        run: |
+          mkdir -p $HOME/android-sdk/cmdline-tools
+          curl -o cmdtools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+          unzip -q cmdtools.zip -d $HOME/android-sdk/cmdline-tools
+          mv $HOME/android-sdk/cmdline-tools/cmdline-tools $HOME/android-sdk/cmdline-tools/latest
+          rm cmdtools.zip
+
+          echo "ANDROID_HOME=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "ANDROID_SDK_ROOT=$HOME/android-sdk" >> $GITHUB_ENV
+          echo "$HOME/android-sdk/cmdline-tools/latest/bin" >> $GITHUB_PATH
+          echo "$HOME/android-sdk/platform-tools" >> $GITHUB_PATH
+
+      - name: Accept licenses & install packages
+        run: |
+          yes | sdkmanager --licenses || true
+          sdkmanager "platforms;android-35" "build-tools;35.0.0" "platform-tools"
+
+      - name: Make gradlew executable
+        run: |
+          if [ -f gradlew ]; then
+            chmod +x gradlew
+          else
+            echo "Creating gradle wrapper..."
+            gradle wrapper --gradle-version 8.9 || true
+            chmod +x gradlew || true
+          fi
+
+      - name: Build Debug APK
+        run: |
+          if [ -f ./gradlew ]; then
+            ./gradlew assembleDebug --stacktrace --no-daemon
+          else
+            gradle assembleDebug --stacktrace --no-daemon
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        if: success()
+        with:
+          name: Bravo-Debug-APK
+          path: |
+            app/build/outputs/apk/debug/*.apk
+            **/app/build/outputs/apk/debug/*.apk
+          retention-days: 30
+          if-no-files-found: warn
